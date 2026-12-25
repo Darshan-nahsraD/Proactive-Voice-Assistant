@@ -1,0 +1,24 @@
+# All paths are relative to the project root.
+light: false
+action_threshold: 0.75
+context_threshold: 0.75
+memory_enabled: false
+memory_path: memory/facts.json
+retrieval_threshold: 0.35
+retrieval_count: 3
+history_turns: 4
+ollama:
+  model: qwen3:1.7b
+  context: 3072
+  max_tokens: 160
+  timeout: 55
+voice:
+  whisper_model: base
+  voice_id: af_heart
+  tts: kokoro
+  headphones: false
+mcp:
+  enabled: true
+  # Only these tools are visible. External tools also need a key and confirmation.
+  allow: [local_time, brave_search, wolfram_alpha]
+  timeout: 15
