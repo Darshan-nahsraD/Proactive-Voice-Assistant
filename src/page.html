@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proactive voice agent</title>
+<link rel="icon" href="data:,">
+<style>
+:root{--ground:#e8eef1;--raised:#f8fafb;--ink:#14232e;--quiet:#52636f;--rule:#bccad2;--you:#0a6964;--agent:#86275f;--alert:#a02c17}
+@media (prefers-color-scheme:dark){:root{--ground:#15222b;--raised:#1e2f3a;--ink:#e6eef2;--quiet:#9db0bc;--rule:#365060;--you:#62cbc0;--agent:#ee9bc9;--alert:#ff9d86}}
+*{box-sizing:border-box}
+body{margin:0;min-height:100dvh;display:flex;flex-direction:column;background:var(--ground);color:var(--ink);font:17px/1.5 "Avenir Next",Avenir,"Segoe UI",sans-serif}
+header,main,form{width:100%;max-width:820px;margin:0 auto;padding:0 20px}
+header{position:sticky;top:0;z-index:1;background:var(--ground);padding-top:20px}
+.bar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}
+h1{flex:1 1 100%;margin:0;font-size:28px;line-height:1.2;font-weight:600;letter-spacing:-.01em}
+canvas{display:block;width:100%;height:88px;margin-top:12px;border-bottom:1px solid var(--rule)}
+button{font:inherit;font-size:16px;color:var(--ink);background:transparent;border:1px solid var(--quiet);border-radius:6px;padding:7px 14px;cursor:pointer}
+button:hover{background:var(--raised)}
+button.main{background:var(--ink);color:var(--ground);border-color:var(--ink);font-weight:600}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid var(--you);outline-offset:2px}
+[hidden]{display:none!important}
+#error{color:var(--alert);margin:12px 0 0}
+main{flex:1;padding-top:20px;padding-bottom:20px}
+.hint{color:var(--quiet);max-width:56ch}
+.hint ul{padding-left:20px;margin:8px 0}
+.turn{display:grid;grid-template-columns:minmax(0,1fr) 184px;gap:2px 24px;padding:14px 0;border-bottom:1px solid var(--rule)}
+.turn p{margin:0;overflow-wrap:anywhere;white-space:pre-wrap}
+.said{color:var(--you);font-weight:600}
+.answer{color:var(--ink)}
+.note{grid-column:2;grid-row:1/3;color:var(--quiet);font-size:14px;line-height:1.45}
+.note strong{display:block;color:var(--agent);font-size:15px;font-weight:600}
+.ignored .said{color:var(--quiet);font-weight:400}.ignored .note strong{color:var(--quiet)}
+form{position:sticky;bottom:0;display:flex;gap:10px;padding-top:12px;padding-bottom:16px;background:var(--ground)}
+input{flex:1;min-width:0;font:inherit;color:var(--ink);background:var(--raised);border:1px solid var(--quiet);border-radius:6px;padding:9px 12px}
+input::placeholder{color:var(--quiet);opacity:1}
+@media (max-width:620px){h1{font-size:23px}.turn{grid-template-columns:1fr}.note{grid-column:1;grid-row:auto}.note strong{display:inline;margin-right:6px}}
+</style>
+<header>
+  <div class="bar">
+    <h1 id="state" aria-live="polite">Ready when you are</h1>
+    <button id="chat" hidden></button>
+    <button id="memory" hidden></button>
+    <button id="mute" hidden>Mute mic</button>
+    <button id="stop" hidden>Stop reply</button>
+    <button id="connect" class="main">Start talking</button>
+  </div>
+  <canvas id="tape" aria-hidden="true"></canvas>
+  <p id="error" role="alert" hidden></p>
+</header>
+<main>
+  <div class="hint" id="hint">
+    <p>Select Start talking and allow the microphone. Ask a question, name a topic, or just chat. It stays quiet for filler and background noise.</p>
+    <ul><li>Encoder and decoder.</li><li>What is 15% of 200?</li><li>What time is it in UTC?</li><li>Hmm, okay. (It should stay quiet.)</li></ul>
+  </div>
+  <div id="log" aria-live="polite"></div>
+</main>
+<form id="form"><input id="text" aria-label="Message" placeholder="Type a message or a command like /tools" autocomplete="off" disabled><button id="send" disabled>Send</button></form>
+<audio id="out" autoplay></audio>
+<script>
+const $=id=>document.getElementById(id), css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const TOOLS={calculator:"Used the calculator",local_time:"Checked the clock",weather:"Weather lookup",brave_search:"Web search",
+  wolfram_alpha:"Asked Wolfram Alpha",slack_history:"Read Slack",calendar_list:"Calendar",calendar_create:"Calendar",
+  calendar_update:"Calendar",calendar_cancel:"Calendar",calendar_availability:"Calendar"};
+let pc,dc,mic,context,beat,turn,stoppedAt=0,stopMs=0,meters={},memoryOn=false,chatOn=true,closing=false;
+const secs=ms=>(ms/1000).toFixed(1)+" s";
+const state=t=>{$("state").textContent=t};
+function fail(t){$("error").textContent=t;$("error").hidden=!t}
+function el(tag,cls,text){const e=document.createElement(tag);e.className=cls;e.textContent=text||"";return e}
+function show(node,text){  // Bold and italic only, built as text nodes so replies can never inject HTML.
+  node.textContent="";
+  for(const part of text.split(/(\*\*[^*\n]+\*\*|\*[^*\s][^*\n]*\*)/)){
+    const bold=/^\*\*.+\*\*$/.test(part),italic=!bold&&/^\*.+\*$/.test(part);
+    node.append(bold?el("strong","",part.slice(2,-2)):italic?el("em","",part.slice(1,-1)):part);
+  }
+}
+function newTurn(text){
+  $("hint").hidden=true;
+  if(turn&&(turn.cut||!turn.done)){
+    const before=turn.said.textContent.replace(/[ .…]+$/,"");
+    if(text===turn.said.textContent||text.startsWith(before+" "))turn.row.remove();  // The rest of the same question
+    else if(!turn.done)turn.note.textContent="Interrupted";
+  }
+  const row=el("div","turn");turn={row,said:el("p","said",text),answer:el("p","answer"),note:el("p","note","Thinking")};
+  row.append(turn.said,turn.answer,turn.note);$("log").append(row);row.scrollIntoView({block:"end"});scrollTo(0,document.body.scrollHeight);
+}
+function finish(d){
+  setMemory(d.memory);setChat(d.chat);if(!turn)return;
+  const label=d.error?"Failed":!d.answer?"Stayed quiet":d.success?(TOOLS[d.tool]||"Used a tool"):d.awaiting?"Waiting for your OK":d.tool?"Could not finish":d.saved?"Saved a fact":"Answered";
+  show(turn.answer,d.answer||"");turn.row.classList.toggle("ignored",!d.answer);turn.note.textContent="";
+  turn.note.append(el("strong","",label),"Answer ready in "+secs(d.elapsed_ms||0));
+  if(d.stt_ms!=null)turn.note.append(el("br"),"Speech to text "+secs(d.stt_ms));
+  turn.done=true;scrollTo(0,document.body.scrollHeight);
+}
+function setMemory(on){if(on==null)return;memoryOn=on;$("memory").textContent=on?"Memory is on":"Memory is off";$("memory").setAttribute("aria-pressed",on)}
+function setChat(on){if(on==null)return;chatOn=on;$("chat").textContent=on?"Replies to everything":"Questions only";$("chat").setAttribute("aria-pressed",on)}
+function send(type,data){if(dc?.readyState==="open")dc.send(JSON.stringify({label:"rtvi-ai",type,id:crypto.randomUUID(),data}))}
+function say(text){stoppedAt=0;newTurn(text);send("send-text",{content:text})}
+function receive(raw){
+  let m;try{m=JSON.parse(raw)}catch{return}
+  if(m.type==="signalling"&&m.message?.type==="peerLeft"&&!closing){hangUp();fail("The conversation ended. It may be open in another tab, or the agent was stopped.");return}
+  const d=m.data||{};
+  switch(m.type){
+    case"bot-ready":state("Listening");break;
+    case"user-started-speaking":state("Hearing you");$("stop").hidden=true;stoppedAt=0;
+      if(turn&&!turn.done){turn.note.textContent="Interrupted";turn.done=turn.cut=true}break;
+    case"user-stopped-speaking":state("Thinking");stoppedAt=performance.now()-stopMs;break;
+    case"user-transcription":if(d.final)newTurn(d.text);break;
+    case"server-message":
+      if(d.event==="turn"){finish(d);state(d.answer?"Preparing to speak":"Listening")}
+      else if(d.event==="silence")state("Listening");break;
+    case"bot-started-speaking":state("Speaking");$("stop").hidden=false;
+      if(turn&&stoppedAt){turn.note.append(el("br"),"Voice began after "+secs(performance.now()-stoppedAt));stoppedAt=0}break;
+    case"bot-stopped-speaking":$("stop").hidden=true;if($("state").textContent==="Speaking")state("Listening");break;
+  }
+}
+function meter(stream){const a=context.createAnalyser();a.fftSize=1024;context.createMediaStreamSource(stream).connect(a);return a}
+async function start(){
+  fail("");$("connect").disabled=true;state("Connecting");closing=false;
+  try{
+    const info=await(await fetch("/status")).json();stopMs=info.stop_ms||0;setMemory(info.memory??false);setChat(info.chat??true);
+    mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+    context=new AudioContext();meters.you=meter(mic);
+    pc=new RTCPeerConnection();pc.addTransceiver(mic.getAudioTracks()[0],{direction:"sendrecv",streams:[mic]});
+    pc.ontrack=e=>{const s=e.streams[0]||new MediaStream([e.track]);$("out").srcObject=s;meters.agent=meter(s)};
+    pc.onconnectionstatechange=()=>{if(pc?.connectionState==="failed"){hangUp();fail("The connection dropped. Check that the agent is still running in Terminal, then start again.")}};
+    dc=pc.createDataChannel("chat",{ordered:true});
+    dc.onmessage=e=>receive(e.data);
+    dc.onclose=()=>{if(!closing&&dc){hangUp();fail("The agent stopped. Run ./run.sh --web in Terminal, then start again.")}};
+    dc.onopen=()=>{beat=setInterval(()=>dc?.readyState==="open"&&dc.send("ping: "+Date.now()),1000);
+      send("client-ready",{version:"2.0.0",about:{library:"proactive-agent-page"}});
+      for(const id of["text","send"])$(id).disabled=false;for(const id of["mute","memory","chat"])$(id).hidden=false;
+      $("connect").textContent="End";$("connect").classList.remove("main");$("connect").disabled=false};
+    await pc.setLocalDescription(await pc.createOffer());
+    if(pc.iceGatheringState!=="complete")await new Promise(r=>{const t=setTimeout(r,500);  // Local addresses arrive at once.
+      pc.addEventListener("icegatheringstatechange",()=>{if(pc?.iceGatheringState==="complete"){clearTimeout(t);r()}})});
+    const res=await fetch("/api/offer",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({sdp:pc.localDescription.sdp,type:pc.localDescription.type})});
+    if(!res.ok)throw new Error("offer");
+    await pc.setRemoteDescription(await res.json());
+  }catch(e){
+    hangUp();
+    fail(e.name==="NotAllowedError"?"The microphone is blocked. Allow it from the icon in the address bar, then start again."
+      :e.name==="NotFoundError"?"No microphone was found. Connect one, then start again."
+      :"Could not reach the agent. Check that ./run.sh --web is running in Terminal, then start again.");
+  }
+}
+function hangUp(){
+  closing=true;clearInterval(beat);mic?.getTracks().forEach(t=>t.stop());dc?.close();pc?.close();context?.close();
+  pc=dc=mic=context=null;meters={};$("out").srcObject=null;
+  for(const id of["text","send"])$(id).disabled=true;for(const id of["mute","memory","chat","stop"])$(id).hidden=true;
+  $("mute").textContent="Mute mic";$("connect").textContent="Start talking";$("connect").classList.add("main");$("connect").disabled=false;
+  state("Ready when you are");
+}
+$("connect").onclick=()=>pc?hangUp():start();
+$("mute").onclick=()=>{const t=mic.getAudioTracks()[0];t.enabled=!t.enabled;$("mute").textContent=t.enabled?"Mute mic":"Unmute mic"};
+$("stop").onclick=()=>{send("client-message",{t:"stop"});$("stop").hidden=true;state("Listening")};
+$("chat").onclick=()=>say(chatOn?"/chat off":"/chat on");
+$("memory").onclick=()=>say(memoryOn?"/memory off":"/memory on");
+$("form").onsubmit=e=>{e.preventDefault();const t=$("text").value.trim();if(t){say(t);$("text").value="";state("Thinking")}};
+addEventListener("pagehide",()=>pc&&hangUp());
+const tape=$("tape"),g=tape.getContext("2d"),buf=new Float32Array(1024),history=[];let last=0;
+function level(a){if(!a)return 0;a.getFloatTimeDomainData(buf);let s=0;for(const v of buf)s+=v*v;return Math.min(1,Math.sqrt(s/buf.length)*5)}
+function draw(now){
+  requestAnimationFrame(draw);if(now-last<50)return;last=now;
+  const r=devicePixelRatio,w=tape.clientWidth,h=tape.clientHeight,n=Math.floor(w/4);
+  if(tape.width!==w*r||tape.height!==h*r){tape.width=w*r;tape.height=h*r}
+  if(pc)history.push([level(meters.you),level(meters.agent)]);while(history.length>n)history.shift();
+  g.setTransform(r,0,0,r,0,0);g.clearRect(0,0,w,h);const mid=h/2,x0=w-history.length*4;
+  g.fillStyle=css("--rule");g.fillRect(0,mid-.5,w,1);
+  history.forEach(([y,a],i)=>{g.fillStyle=css("--you");g.fillRect(x0+i*4,mid-1-y*(mid-8),2.5,y*(mid-8));
+    g.fillStyle=css("--agent");g.fillRect(x0+i*4,mid+1,2.5,a*(mid-8))});
+  g.font='13px "Avenir Next",sans-serif';g.fillStyle=css("--you");g.fillText("You",0,14);g.fillStyle=css("--agent");g.fillText("Agent",0,h-6);
+}
+requestAnimationFrame(draw);
+</script>
+</html>

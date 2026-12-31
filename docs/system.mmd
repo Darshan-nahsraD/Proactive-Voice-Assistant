@@ -1,0 +1,32 @@
+flowchart TB
+  subgraph mac["Apple Silicon Mac"]
+    browser["Browser page<br/>mic, speaker, transcript"]
+    subgraph py["Python 3.12 virtual environment"]
+      server["Web server<br/>localhost:7860"]
+      core["Pipecat + Assistant"]
+      stt["Whisper + Silero"]
+      gate["MobileBERT × 2 + spaCy"]
+      emb["MiniLM"]
+      tts["Speech cleaning + Kokoro"]
+      mcp["MCP server"]
+      tools["Python tools"]
+    end
+    device["Mac mic and speaker<br/>terminal mode"]
+    faiss["FAISS worker"]
+    ollama["Ollama 127.0.0.1:11434<br/>Qwen3 1.7B Q4_K_M"]
+    json[("Local memory JSON")]
+  end
+  apis["Optional external APIs"]
+  browser <-->|"WebRTC audio + messages"| server
+  server <--> core
+  device <-->|sounddevice| core
+  core --> stt & gate & emb & tts & mcp & tools
+  emb --> faiss
+  core <--> ollama
+  core --> json
+  mcp -.-> apis
+  tools -.-> apis
+  classDef new fill:#4a1942,stroke:#ee9bc9,color:#ffe3f3
+  classDef same fill:#0b2f4e,stroke:#4d86b5,color:#d7ebff
+  class browser,server new
+  class core,stt,gate,emb,tts,mcp,tools,device,faiss,ollama,json,apis same

@@ -12,6 +12,14 @@ from src.voice import BLOCK, RATE, Voice
 
 
 class VoiceTests(unittest.IsolatedAsyncioTestCase):
+    def test_stt_timing_is_declared_and_resettable(self):
+        voice = Voice({})
+        self.assertIsNone(voice.stt_ms)
+        voice.stt_ms = 12.5
+        self.assertEqual(voice.stt_ms, 12.5)
+        voice.stt_ms = None
+        self.assertIsNone(voice.stt_ms)
+
     async def test_silero_rejects_silence(self):
         voice = Voice({})
         try:
@@ -26,6 +34,16 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         voice.whisper.transcribe.return_value = (segments, None)
         self.assertEqual(voice.transcribe(np.zeros(RATE)), "Hello world.")
         self.assertEqual(voice.whisper.transcribe.call_count, 1)
+
+    def test_noise_cannot_become_a_confirmation(self):
+        voice = Voice({"voice": {"phrases": ["Confirm.", "Okay."]}})
+        voice.whisper = Mock()
+        voice.whisper.transcribe.side_effect = [
+            (iter([SimpleNamespace(text=" Confirm.", no_speech_prob=0.8)]), None),
+            (iter([SimpleNamespace(text=" Confirm, confirm, confirm, confirm, confirm", no_speech_prob=0.1)]), None)]
+        self.assertEqual(voice.transcribe(np.zeros(RATE)), "")
+        self.assertEqual(voice.transcribe(np.zeros(RATE)), "Confirm")
+        self.assertEqual(voice.whisper.transcribe.call_args.kwargs["initial_prompt"], "Confirm. Okay.")
 
     async def test_interruption_stops_playback_and_gates_echo(self):
         voice = Voice({})

@@ -2,6 +2,7 @@
 import ast
 import math
 import operator
+import re
 
 BINARY = {
     ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
@@ -37,12 +38,22 @@ def _number(node: ast.expr) -> float:
     return value
 
 
+def _normalize(expression: str) -> str:
+    """Accept thousands separators and percentages as people write them."""
+    text = expression.strip().replace("^", "**").replace("×", "*").replace("÷", "/")
+    if not re.search(r"[A-Za-z]\w*\s*\(", text):  # A comma separates arguments in log(8, 2).
+        text = re.sub(r"(?<![\d,.])\d{1,3}(?:,\d{3})+(?![\d,])", lambda m: m[0].replace(",", ""), text)
+    number = r"(\d+(?:\.\d+)?)\s*%"
+    text = re.sub(number + r"\s*of\b", r"(\1/100)*", text, flags=re.I)
+    text = re.sub(number + r"(?=\s*\*)", r"(\1/100)", text)
+    return re.sub(r"\*\s*" + number + r"(?!\s*[\w(])", r"*(\1/100)", text)
+
+
 async def calculator(expression: str) -> str:
     if len(expression) > 200:
         raise ValueError("Expression must be at most 200 characters.")
     try:
-        expr = ast.parse(expression.strip().replace("^", "**").replace("×", "*").replace("÷", "/"),
-                         mode="eval")
+        expr = ast.parse(_normalize(expression), mode="eval")
         if sum(1 for _ in ast.walk(expr)) > 96:
             raise ValueError("Expression too complex")
         return format(_number(expr.body), ".15g")

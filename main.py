@@ -1,4 +1,4 @@
-"""Proactive assistant. Text mode is the default. Only --voice starts a microphone."""
+"""Proactive assistant. Text mode is the default. Only --voice and --web use a microphone."""
 import argparse
 import asyncio
 import json
@@ -6,6 +6,7 @@ import os
 import resource
 import sys
 import time
+from importlib.util import find_spec
 from pathlib import Path
 
 import yaml
@@ -31,6 +32,11 @@ def peak_mb():
 
 async def main(args):
     config = settings()
+    if args.web:
+        missing = [name for name in ("aiortc", "fastapi", "uvicorn") if find_spec(name) is None]
+        if missing:
+            sys.exit(f"Web mode needs extra packages ({', '.join(missing)} missing). Run:\n"
+                     "  uv pip install --python .venv/bin/python -r requirements.lock")
     if args.light:
         config["light"] = True
     if args.memory:
@@ -42,6 +48,7 @@ async def main(args):
     voice = Voice(config)
     async with connect(config) as extras:
         agent = Assistant(config, extras)
+        last_stats = {}
 
         async def interact(text):
             if not text.strip():
@@ -52,19 +59,29 @@ async def main(args):
                 answer = await agent.handle(text)
             except Exception as exc:
                 print(f"[error] {type(exc).__name__}. Check model installation and config.", file=sys.stderr)
-                if args.ask or args.audio:
+                if args.ask or args.audio or args.web:
                     raise
                 return ""
             ms = round((time.monotonic() - start) * 1000)
             stats = dict(event="turn", elapsed_ms=ms, tool=agent.last_tool,
                          success=agent.tool_success, peak_mib=peak_mb())
-            if hasattr(voice, "stt_ms"):
+            if voice.stt_ms is not None:
                 stats["stt_ms"] = voice.stt_ms
-                del voice.stt_ms
+                voice.stt_ms = None
             print("Assistant >", answer or "[ignored]", flush=True)
             print(json.dumps(stats), flush=True)
+            last_stats.clear()
+            last_stats.update(stats)
             return answer
 
+        if args.web:
+            from src.web import serve
+
+            def web_stats() -> dict:
+                return {**last_stats, "memory": agent.enabled, "awaiting": agent.pending is not None,
+                        "chat": agent.chatty, "saved": agent.saved}
+            await serve(voice, interact, agent.nlp, agent.llm, web_stats, args.port, not args.no_browser)
+            return
         async with Session(voice, interact) as session:
             if args.voice:
                 await voice.listen(session.audio, session.text)
@@ -110,11 +127,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--voice", action="store_true", help="start microphone in the foreground")
+    mode.add_argument("--web", action="store_true", help="open the Pipecat page in a browser on this Mac")
     mode.add_argument("--ask", help="one typed request")
     mode.add_argument("--audio", type=Path, help="single recorded utterance instead of live microphone")
     parser.add_argument("--output", type=Path, help="write a WAV reply for --audio or --ask")
     parser.add_argument("--memory", action="store_true", help="enable local personal memory this session")
     parser.add_argument("--light", action="store_true", help="use rule-based classification and retrieval")
+    parser.add_argument("--port", type=int, default=7860, help="port for --web")
+    parser.add_argument("--no-browser", action="store_true", help="with --web, do not open the page automatically")
     parser.add_argument("--no-mcp", action="store_true")
     parser.add_argument("--headphones", action="store_true", help="allow spoken barge-in during playback")
     options = parser.parse_args()

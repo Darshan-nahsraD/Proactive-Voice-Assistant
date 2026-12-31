@@ -28,6 +28,9 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
     async def test_math(self):
         self.assertEqual(await calculator("2^3 + 6 / 3"), "10")
         self.assertEqual(await calculator("sin(pi/2)+sqrt(81)+log(8, 2)"), "13")
+        for expression, value in [("15% of 200", "30"), ("200 * 15%", "30"), ("1,250 * 4", "5000"),
+                                  ("10 % 3", "1"), ("log(8,2)", "3")]:
+            self.assertEqual(await calculator(expression), value)
 
     async def test_math_rejects_code_and_bounds_resources(self):
         for value in ("__import__('os')", "pi.real", "(1).__class__", "True", "sqrt(-1)",
@@ -52,7 +55,7 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
             if request.url.host == "geocoding-api.open-meteo.com":
                 self.assertEqual(request.url.params["name"], "Delhi")
                 return httpx.Response(200, json={"results": [
-                    {"name": "Delhi", "country": "US"},
+                    {"name": "Delhi", "country": "US", "latitude": 28.7, "longitude": -75},
                     {"name": "Delhi", "country": "India", "latitude": 28.7, "longitude": 77.1}]})
             self.assertEqual(request.url.host, "api.open-meteo.com")
             self.assertEqual(request.url.params["latitude"], "28.7")
@@ -60,8 +63,25 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
                                   "relative_humidity_2m": 50, "wind_speed_10m": 5}})
         with mock_http(respond):
             self.assertIn("Delhi, India currently has 22 °C", await weather("Delhi, India"))
-        with mock_http(lambda _: httpx.Response(500)):
+            self.assertIn("Delhi, US currently", await weather("Delhi, USA"))
+            seen, delivered = [], respond
+
+            def flaky(request):
+                seen.append(request.url.host)
+                if len(seen) % 2:
+                    raise httpx.ConnectTimeout("dropped")
+                return delivered(request)
+        with mock_http(flaky), patch("asyncio.sleep"):
+            self.assertIn("22 °C", await weather("Delhi, India"))
+            self.assertEqual(len(seen), 4)
+        with mock_http(lambda _: httpx.Response(500)), patch("asyncio.sleep"):
             with self.assertRaises(RuntimeError):
+                await weather("Delhi")
+
+        def offline(request):
+            raise httpx.ConnectError("offline")
+        with mock_http(offline), patch("asyncio.sleep"), patch("builtins.print"):
+            with self.assertRaisesRegex(RuntimeError, "internet connection"):
                 await weather("Delhi")
 
     async def test_bad_dates_no_credentials_needed(self):
@@ -96,7 +116,7 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
 
         c = Calendar()
         with mock_http(respond):
-            self.assertIn("Created", await c.create("Call", START, END))
+            self.assertEqual(await c.create("Call", START, END), f"Created Call, from {START} to {END}.")
             self.assertIn("Call", await c.list_events())
             self.assertEqual("Available.", await c.availability(START, END))
             self.assertIn("New", await c.update("abc123", title="New", start=START, end=END))

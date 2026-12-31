@@ -36,6 +36,17 @@ class TextTests(unittest.TestCase):
         self.assertTrue(nlp._route("Can you hear me?", 0.01, 0.01).respond)
         self.assertFalse(nlp._route("Hmm, okay.", 0.99, 0.99).respond)
 
+    def test_conversation_and_noise(self):
+        nlp = NLP({"light": True})
+        for text in ("Indian Institute of Technology Delhi.", "Encoder and decoder.", "Overfitting.", "Mumbai",
+                     "I had a long day today.", "That is interesting.", "I'm sorry."):
+            result, = nlp.classify(text)
+            self.assertTrue(result.chat and not result.respond, text)
+        for text in ("Hmm, okay.", "Hmm, okay so.", "and", "for", "You", "so yeah", "it is"):
+            self.assertFalse(any(d.chat or d.respond for d in nlp.classify(text)), text)
+        self.assertTrue(nlp.classify("In which college I study.")[0].respond)
+        self.assertFalse(nlp._route("I had a long day today.", 0, 1).remember)
+
     def test_secrets(self):
         for text in ("My password is abc.", "My API_KEY is abc.", "OTP 9876", "sk-" + "x" * 20,
                      "my pin is 8888", "My private key starts with 1234.", "my access token is foo"):

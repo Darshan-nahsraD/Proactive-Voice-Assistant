@@ -1,7 +1,7 @@
 """Private stdio server. No listening sockets or shell tools."""
 import os
 from datetime import datetime
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, available_timezones
 
 import httpx
 from mcp.server.fastmcp import FastMCP
@@ -9,10 +9,27 @@ from mcp.server.fastmcp import FastMCP
 server = FastMCP("personal-tools", log_level="ERROR")
 
 
+INDIA = {"india", "delhi", "new delhi", "mumbai", "bengaluru", "bangalore", "chennai", "hyderabad", "pune", "ist"}
+
+
+def _zone(name: str) -> ZoneInfo:
+    """Accept a city, since small models often send "New Delhi" instead of Asia/Kolkata."""
+    try:
+        return ZoneInfo(name)
+    except (KeyError, ValueError, OSError):
+        city = name.split("/")[-1].split(",")[0].replace("_", " ").strip().casefold()
+        if city in INDIA:
+            return ZoneInfo("Asia/Kolkata")
+        for zone in sorted(available_timezones()):
+            if zone.split("/")[-1].replace("_", " ").casefold() == city:
+                return ZoneInfo(zone)
+        raise ValueError("Unknown city or timezone") from None
+
+
 @server.tool()
 def local_time(timezone: str = "") -> str:
     """Current date and time on this Mac, or in a supplied IANA timezone."""
-    now = datetime.now(ZoneInfo(timezone)) if timezone else datetime.now().astimezone()
+    now = datetime.now(_zone(timezone)) if timezone else datetime.now().astimezone()
     return now.strftime("%A, %d %B %Y at %I:%M %p %Z")
 
 

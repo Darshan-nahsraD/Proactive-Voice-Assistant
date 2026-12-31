@@ -1,0 +1,30 @@
+flowchart TB
+  bmic["Browser microphone"] --> rtcin["SmallWebRTC input"] --> vad2["Silero VAD in Pipecat"]
+  mic["Mac microphone"] --> sd["sounddevice capture"] --> vad["Silero VAD in voice.py"]
+  vad2 & vad --> whisper["Faster-Whisper Base INT8"]
+  whisper --> frame["Finalized TranscriptionFrame"]
+  box["Page message box"] --> spacy
+  term["Terminal input"] --> frame
+  frame --> spacy["spaCy sentence segmentation"]
+  spacy --> act["MobileBERT Actionable"] & ctx["MobileBERT Contextable"]
+  act & ctx --> router["Proactive decision router"]
+  router -->|"Filler or noise"| ignore["Stay quiet"]
+  router -->|"Useful fact + consent"| memory["Personal memory"]
+  router -->|"Question, topic or remark"| qwen["Qwen3 1.7B via Ollama"]
+  router -->|"Plain clock or weather question"| registry
+  memory --> search["MiniLM + FAISS search"] -->|Relevant facts| qwen
+  history["Short-term history"] --> qwen
+  qwen -->|Tool call| registry["Tool registry + validation"]
+  registry -->|External tool| confirm["User confirmation"]
+  registry -->|"Calculator, local time"| run["Python tools / MCP client"]
+  confirm --> run
+  run -->|Tool result| qwen
+  run -->|"Calendar change receipt"| clean
+  qwen -->|Final answer| clean["Speech cleaning<br/>speech.py"]
+  clean --> kokoro["Kokoro INT8 TTS"]
+  kokoro --> rtcout["SmallWebRTC output"] --> bspk["Browser speaker + transcript"]
+  kokoro --> play["sounddevice playback"] --> spk["Mac speaker"]
+  classDef new fill:#4a1942,stroke:#ee9bc9,color:#ffe3f3
+  classDef same fill:#0b2f4e,stroke:#4d86b5,color:#d7ebff
+  class bmic,rtcin,vad2,box,rtcout,bspk new
+  class mic,sd,vad,whisper,frame,term,spacy,act,ctx,router,ignore,memory,search,history,qwen,registry,confirm,run,clean,kokoro,play,spk same

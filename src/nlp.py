@@ -28,26 +28,53 @@ class Decision:
     remember: bool
     action_score: float
     context_score: float
+    chat: bool = False  # Not a request, but something a person would react to
 
 
 _FILLER = re.compile(r"(?:(?:uh+|um+|hm+|mm+|ah+|oh|ok(?:ay)?|alright|yeah|yep|right|fine|well|sure|you know)\b\W*)+", re.I)
 _DIRECT = re.compile(
+    r"^(?:in|at|on|for|from|to|by|with) (?:which|what|whose|whom)\b|"
     r"^(?:(?:okay|ok|well|so)[, ]+)?(?:hey|hello|hi|good (?:morning|evening|afternoon)|"
     r"thank(?:s| you)|bye|please|who|what|where|when|why|which|how|do|does|did|am|"
     r"is|are|will|would|should|could|can|have|has|was|were|tell|explain|calculate|"
     r"compute|solve|add|subtract|multiply|divide|search|find|help|read|show|give|"
     r"schedule|book|arrange|move|reschedule|update|cancel|delete|check|list|create|"
-    r"weather|forecast|look up|remind|remember|summari[zs]e|write|translate|describe|"
+    r"weather|forecast|(?:the )?(?:time|temperature) (?:of|in|at)|look up|remind|remember|summari[zs]e|write|translate|describe|"
     r"let's|i (?:need help|would like|want you))\b|"
     r"^[\d(][\d. ()]*(?:[+*/^%-]|plus|minus|times|divided by)", re.I,
 )
+# Words that say nothing alone. Noise is often transcribed as one of these.
+_EMPTY = set("a an and are as at be but by can could did do for from had has have he her him his i i'm if in is it it's "
+             "its just like me my no not now of on or our she so some than that the their them then there they this to "
+             "too up us was we were what will with would you your thanks bye "
+             "ah alright fine hm hmm mm oh ok okay right sure uh um umm well yeah yep yes".split())
 _PERSONAL = re.compile(r"\b(?:my|i|i'm|i've|we|our)\b", re.I)
 _FACT = re.compile(
     r"\b(?:my (?:[\w'-]+ ){1,4}(?:is|are|was|were|lives?|works?|likes?)\b|"
     r"i (?:study|work|live|like|love|hate|prefer|play|attend|speak|enjoy|own|have|grew up|was born)\b|"
     r"i(?:'m| am) (?:a |an |from |allergic|called|based))", re.I,
 )
+# Said about the moment, not worth keeping. The published classifier scores these near 1.0.
+_PASSING = re.compile(
+    r"\bi(?:'m| am| was) (?:(?:so|very|really|just|not|a bit|quite|all|still) )*(?:sorry|ok(?:ay)?|fine|good|great|well|"
+    r"sure|tired|hungry|bored|busy|sad|happy|confused|ready|done|back|here|asking|saying|talking|trying|waiting|"
+    r"listening)\b(?! (?:at|with|in)\b)|"
+    r"\bi (?:said|say|ask(?:ed)?|mean|meant|guess|told|understand|(?:see|know)(?= that| this|[.,!]|$)|"
+    r"(?:didn't|don't|did not|do not|can't|cannot|couldn't) (?:know|understand|mean|ask|say|think|hear|get|remember)|"
+    r"want to (?:know|ask|see|hear|check)|wanted to (?:know|ask|see|hear|check))\b|\bmy (?:bad|mistake|question)\b|"
+    r"\b(?:today|tomorrow|yesterday|tonight|right now|this (?:morning|afternoon|evening|week)|last night)\b", re.I)
 _OPT_OUT = re.compile(r"\b(?:do not|don['’]t|never|stop) (?:remember|stor|sav|record)|\bforget\b", re.I)
+
+
+def says_nothing(text: str) -> bool:
+    """Filler or stray words only."""
+    return not any(w not in _EMPTY and len(w) > 2 for w in re.findall(r"[^\W_][\w'-]*", text.lower()))
+
+
+def direct_request(text: str) -> bool:
+    """Whether the words start a new request, rather than finish the previous one."""
+    tail = re.match(r"(?:the )?(?:time|temperature|weather|forecast)\b", text, re.I)
+    return len(text.split()) >= 3 and not tail and bool(_DIRECT.search(text))
 
 
 def _positive_index(labels: dict, kind: str) -> int:
@@ -131,8 +158,11 @@ class NLP:
         fact = bool(_FACT.search(lower))
         remember = (
             not filler and not opt_out and len(text) <= 500
-            and (explicit or (not direct and _PERSONAL.search(lower)
+            and (explicit or (not direct and not _PASSING.search(lower) and _PERSONAL.search(lower)
                               and (fact or context >= self.context_threshold)))
         )
-        respond = not filler and (direct or action >= self.action_threshold)
-        return Decision(text, bool(respond), bool(remember), action, context)
+        words = [w for w in re.findall(r"[^\W_][\w'-]*", lower) if w not in _EMPTY and len(w) > 2]
+        # One stray word, often background speech, is not a request by itself.
+        respond = not filler and (direct or (action >= self.action_threshold and words and len(lower.split()) > 1))
+        chat = not filler and not respond and (len(words) > 1 or any(len(w) > 3 for w in words))
+        return Decision(text, bool(respond), bool(remember), action, context, chat)

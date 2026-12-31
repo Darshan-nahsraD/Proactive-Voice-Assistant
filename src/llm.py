@@ -16,7 +16,7 @@ class Ollama:
     async def chat(self, messages, tools=(), *, structured=False):
         payload = {
             "model": self.cfg.get("model", "qwen3:1.7b"), "think": False,
-            "stream": True, "messages": messages, "keep_alive": "3m",
+            "stream": True, "messages": messages, "keep_alive": "10m",
             "options": {"num_ctx": min(4096, int(self.cfg.get("context", 3072))),
                         "temperature": 0, "num_predict": self.cfg.get("max_tokens", 160)},
         }

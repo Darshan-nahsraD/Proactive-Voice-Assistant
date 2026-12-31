@@ -65,6 +65,14 @@ def _range(start: str, end: str) -> dict:
     return {"timeMin": first.isoformat(), "timeMax": last.isoformat()}
 
 
+def describe(event: dict) -> str:
+    """Name an event for people. IDs and JSON are for the model only."""
+    text = str(event.get("title") or "(untitled)")
+    if event.get("start"):
+        text += f", from {event['start']}" if event.get("end") else f", at {event['start']}"
+    return text + (f" to {event['end']}" if event.get("start") and event.get("end") else "")
+
+
 def _payload(title=None, start=None, end=None) -> dict:
     data = {}
     if title is not None:
@@ -145,7 +153,7 @@ class Calendar:
 
     async def create(self, title, start, end):
         event = await self._request("POST", EVENTS, json=_payload(title, start, end))
-        return "Created " + json.dumps(self._event(event))
+        return f"Created {describe(self._event(event))}."
 
     async def update(self, event_id, title=None, start=None, end=None):
         etag = self._version(event_id)
@@ -154,7 +162,7 @@ class Calendar:
         if event.get("id") != event_id:
             raise RuntimeError("Update not confirmed. Check Calendar.")
         self.versions.pop(event_id, None)
-        return "Updated " + json.dumps(self._event(event))
+        return f"Updated {describe(self._event(event))}."
 
     async def cancel(self, event_id):
         etag = self._version(event_id)

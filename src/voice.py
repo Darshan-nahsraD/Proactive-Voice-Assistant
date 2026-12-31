@@ -17,6 +17,9 @@ from pathlib import Path
 
 import numpy as np
 
+if __name__ != "__main__":  # The pyttsx3 child process below runs this file directly.
+    from .speech import speakable
+
 # Must precede ONNX Runtime's initialization by Kokoro, Whisper or Silero.
 os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
 RATE = 16_000
@@ -27,6 +30,9 @@ MODELS = Path(__file__).resolve().parents[1] / "models"
 class Voice:
     def __init__(self, config: dict):
         self.cfg = config.get("voice", {})
+        self.stt_ms: float | None = None
+        # Example phrases teach Whisper the names and commands it should expect.
+        self.phrases = " ".join(self.cfg.get("phrases") or []) or None
         # A cancelled to_thread task can finish after a new turn starts.
         self._stt_lock = threading.Lock()
         self._tts_lock = threading.Lock()
@@ -34,6 +40,10 @@ class Voice:
 
     @cached_property
     def vad(self):
+        return self.new_vad()
+
+    def new_vad(self):
+        """A fresh detector. Each browser connection needs its own state."""
         from pipecat.audio.vad.silero import SileroVADAnalyzer
         from pipecat.audio.vad.vad_analyzer import VADParams
 
@@ -69,8 +79,12 @@ class Voice:
             segments, _ = self.whisper.transcribe(
                 np.asarray(samples, dtype=np.float32), language="en",
                 beam_size=1, condition_on_previous_text=False, temperature=0,
+                initial_prompt=self.phrases,
             )
-            return " ".join(s.text.strip() for s in segments).strip()
+            # Whisper can repeat an example phrase for plain noise, even "Confirm". In tests speech
+            # scored below 0.3 here and noise above 0.75.
+            text = " ".join(s.text.strip() for s in segments if getattr(s, "no_speech_prob", 0) < 0.6)
+            return re.sub(r"\b(\w+)(?:[,.!]? \1\b){3,}", r"\1", text, flags=re.I).strip()
 
     @cached_property
     def kokoro(self):
@@ -81,7 +95,7 @@ class Voice:
     def synthesize(self, text: str) -> tuple[np.ndarray, int]:
         """Generate a Kokoro waveform without opening an audio device."""
         with self._tts_lock:
-            return self.kokoro.create(text, voice=self.cfg.get("voice_id", "af_heart"),
+            return self.kokoro.create(speakable(text), voice=self.cfg.get("voice_id", "af_heart"),
                                       lang="en-us", speed=1.0)
 
     async def _system_speech(self, text: str):
@@ -105,7 +119,8 @@ class Voice:
     async def _speak(self, text: str):
         import sounddevice as sd
 
-        if not text.strip():
+        text = speakable(text)
+        if not text:
             return
         pending = None
         try:
@@ -115,7 +130,7 @@ class Voice:
                 return
 
             # Synthesize at most one sentence ahead of the active speaker.
-            sentences = iter(re.split(r"(?<=[.!?])\s+", text.strip()))
+            sentences = iter(re.split(r"(?<=[.!?])\s+", text))
             pending = asyncio.create_task(asyncio.to_thread(self.synthesize, next(sentences)))
             while pending:
                 audio, rate = await pending
